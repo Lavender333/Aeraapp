@@ -1,5 +1,8 @@
 import UIKit
 import Capacitor
+import AuthenticationServices
+import CryptoKit
+import StoreKit
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -54,4 +57,113 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return ApplicationDelegateProxy.shared.application(application, continue: userActivity, restorationHandler: restorationHandler)
     }
 
+}
+
+
+// Local Capacitor bridge for native authentication and StoreKit eligibility.
+class AeraBridgeViewController: CAPBridgeViewController {
+    override func capacitorDidLoad() {
+        bridge?.registerPluginInstance(AeraApplePlugin())
+    }
+}
+
+@objc(AeraApplePlugin)
+public class AeraApplePlugin: CAPPlugin, CAPBridgedPlugin,
+    ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
+    public let identifier = "AeraApplePlugin"
+    public let jsName = "AeraApple"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "signIn", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "trialEligibility", returnType: CAPPluginReturnPromise)
+    ]
+    private var pendingCall: CAPPluginCall?
+    private var rawNonce: String?
+    private var authorizationController: ASAuthorizationController?
+    private var presentationWindow: UIWindow?
+
+    @objc func signIn(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard self.pendingCall == nil else {
+                call.reject("Apple sign-in is already in progress.")
+                return
+            }
+            guard let window = self.bridge?.viewController?.view.window else {
+                call.reject("Apple sign-in is unavailable at the moment.")
+                return
+            }
+            // UUIDs use secure system randomness; a fresh nonce prevents replay.
+            let nonce = UUID().uuidString + UUID().uuidString
+            let hash = SHA256.hash(data: Data(nonce.utf8)).map { String(format: "%02x", $0) }.joined()
+            self.pendingCall = call
+            self.rawNonce = nonce
+            self.presentationWindow = window
+            let request = ASAuthorizationAppleIDProvider().createRequest()
+            request.requestedScopes = [.fullName, .email]
+            request.nonce = hash
+            let controller = ASAuthorizationController(authorizationRequests: [request])
+            controller.delegate = self
+            controller.presentationContextProvider = self
+            self.authorizationController = controller
+            controller.performRequests()
+        }
+    }
+
+    public func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+        presentationWindow ?? ASPresentationAnchor()
+    }
+
+    private func clearAuthorization() {
+        pendingCall = nil
+        rawNonce = nil
+        authorizationController = nil
+        presentationWindow = nil
+    }
+
+    public func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard let call = pendingCall else { return }
+        defer { clearAuthorization() }
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let tokenData = credential.identityToken,
+              let token = String(data: tokenData, encoding: .utf8),
+              let nonce = rawNonce else {
+            call.reject("Apple did not return a valid identity token.")
+            return
+        }
+        var result: [String: Any] = ["identityToken": token, "nonce": nonce]
+        if let name = credential.fullName {
+            let fullName = PersonNameComponentsFormatter().string(from: name)
+            if !fullName.isEmpty { result["fullName"] = fullName }
+        }
+        call.resolve(result)
+    }
+
+    public func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        guard let call = pendingCall else { return }
+        defer { clearAuthorization() }
+        if (error as? ASAuthorizationError)?.code == .canceled {
+            call.reject("Apple sign-in was canceled.", "APPLE_CANCELLED")
+        } else {
+            call.reject("Apple sign-in is unavailable. Please try again.", "APPLE_SIGN_IN_FAILED")
+        }
+    }
+
+    @objc func trialEligibility(_ call: CAPPluginCall) {
+        guard let id = call.getString("productId") else {
+            call.reject("Missing subscription product identifier.")
+            return
+        }
+        Task {
+            do {
+                let products = try await Product.products(for: [id])
+                guard let subscription = products.first(where: { $0.id == id })?.subscription else {
+                    call.resolve(["eligible": false])
+                    return
+                }
+                let eligible = await subscription.isEligibleForIntroOffer
+                call.resolve(["eligible": eligible])
+            } catch {
+                call.reject("Unable to check trial eligibility.")
+            }
+        }
+    }
 }

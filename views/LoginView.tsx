@@ -14,6 +14,8 @@ import { supabase } from '../services/supabase';
 import { shouldCompleteNewAccountSetup } from '../services/accountSetup';
 import { getPendingOrganizationCode, hasPendingOrganizationCode } from '../services/organizationCodeIntent';
 import { t } from '../services/translations';
+import { Capacitor } from '@capacitor/core';
+import { isNativeAppleLogin, signInWithApple } from '../services/appleNative';
 import { LogIn, AlertOctagon, Mail, KeyRound, HelpCircle, FileDown } from 'lucide-react';
 
 const IS_PRODUCTION = import.meta.env.PROD;
@@ -53,6 +55,8 @@ export const LoginView: React.FC<{ setView: (v: ViewState) => void }> = ({ setVi
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isDownloadingAbout, setIsDownloadingAbout] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
+  const [isAppleSigningIn, setIsAppleSigningIn] = useState(false);
   const [pendingCommunityId, setPendingCommunityId] = useState('');
   const pendingOrganizationCode = getPendingOrganizationCode();
   const organizationCodeIntent = hasPendingOrganizationCode();
@@ -153,6 +157,29 @@ export const LoginView: React.FC<{ setView: (v: ViewState) => void }> = ({ setVi
       }
     } finally {
       setIsLoggingIn(false);
+    }
+  };
+
+  const handleAppleLogin = async () => {
+    if (isAppleSigningIn || isLoggingIn) return;
+    setError('');
+    setInfo('');
+    setIsAppleSigningIn(true);
+    try {
+      const session = await signInWithApple();
+      // Keep the existing authenticated bootstrap and onboarding flow, including
+      // pending community invitations. Supabase persists this session across reloads.
+      const cached = safeGetProfile();
+      if (cached.id && cached.id !== 'guest' && cached.id !== session.user.id) {
+        StorageService.logoutUser();
+      }
+      window.location.reload();
+    } catch (error: any) {
+      if (error?.code !== 'APPLE_CANCELLED') {
+        setError('Apple sign-in could not be completed. ' + (error?.message || 'Please try again or use email login.'));
+      }
+    } finally {
+      setIsAppleSigningIn(false);
     }
   };
 
@@ -389,19 +416,40 @@ export const LoginView: React.FC<{ setView: (v: ViewState) => void }> = ({ setVi
           size="lg" 
           onClick={handleLogin}
           className="font-bold shadow-md"
-          disabled={!email || !password || isLoggingIn}
+          disabled={!email || !password || isLoggingIn || isAppleSigningIn}
         >
           {isLoggingIn ? 'Signing in…' : t('login.btn')}
         </Button>
-        <Button
-          fullWidth
-          variant="secondary"
-          size="sm"
-          onClick={handleAboutAeraDownload}
-          disabled={isDownloadingAbout}
-        >
-          <FileDown size={16} className="mr-2" /> {isDownloadingAbout ? 'Preparing PDF…' : 'About Aera'}
+        {isNativeAppleLogin() && (
+          <button type="button" onClick={handleAppleLogin}
+            disabled={isLoggingIn || isAppleSigningIn}
+            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-lg bg-black px-4 font-semibold text-white disabled:opacity-50">
+            <span aria-hidden="true" className="text-xl"></span>
+            {isAppleSigningIn ? 'Signing in…' : 'Sign in with Apple'}
+          </button>
+        )}
+        <Button fullWidth variant="secondary" size="sm" onClick={() => setShowAbout(value => !value)}>
+          <HelpCircle size={16} className="mr-2" /> {showAbout ? 'Close About Aera' : 'About Aera'}
         </Button>
+        {showAbout && (
+          <section aria-label="About Aera" className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-700">
+            <h2 className="text-lg font-bold text-slate-900">About AERA</h2>
+            <p className="font-medium">Accelerated Emergency Response Application</p>
+            <p className="mt-2">AERA helps individuals, families, community organizations and emergency teams prepare, connect and recover.</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              <li>Build household emergency plans and track essential supplies.</li>
+              <li>Save emergency contacts and important safety information.</li>
+              <li>Find community services, shelters, events and assistance.</li>
+              <li>Report incidents, request assistance and receive trusted community updates.</li>
+            </ul>
+            <p className="mt-3 font-semibold">AERA is not a substitute for 911.</p>
+            {!Capacitor.isNativePlatform() && (
+              <Button fullWidth variant="secondary" size="sm" onClick={handleAboutAeraDownload} disabled={isDownloadingAbout}>
+                <FileDown size={16} className="mr-2" /> {isDownloadingAbout ? 'Preparing PDF…' : 'Download About AERA PDF'}
+              </Button>
+            )}
+          </section>
+        )}
         <button className="text-sm text-brand-600 font-semibold underline" onClick={() => setShowReset(!showReset)}>
           Forgot password?
         </button>
@@ -500,3 +548,4 @@ export const LoginView: React.FC<{ setView: (v: ViewState) => void }> = ({ setVi
     </div>
   );
 };
+

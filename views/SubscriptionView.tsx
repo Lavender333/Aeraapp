@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { Product } from '@capgo/native-purchases';
 import { Check, Loader2, RefreshCcw, ShieldCheck } from 'lucide-react';
 import { UserProfile } from '../types';
+import { isEligibleForAppleTrial } from '../services/appleNative';
 import {
   AERA_PRIVACY_URL,
   AERA_SUPPORT_URL,
@@ -28,6 +29,7 @@ const friendlyPurchaseError = (error: unknown) => {
 
 export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings }: Props) {
   const [product, setProduct] = useState<Product | null>(null);
+  const [trialEligible, setTrialEligible] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<'purchase' | 'restore' | null>(null);
   const [error, setError] = useState('');
@@ -42,6 +44,7 @@ export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings 
     const load = async () => {
       setLoading(true);
       setProduct(null);
+      setTrialEligible(false);
       setError('');
       try {
         const entitlement = await getAppleSubscriptionEntitlement({ id: profile.id });
@@ -51,7 +54,11 @@ export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings 
           return;
         }
         const monthlyProduct = await loadMonthlySubscriptionProduct();
-        if (!cancelled) setProduct(monthlyProduct);
+        const eligible = hasOneMonthFreeTrial(monthlyProduct) && await isEligibleForAppleTrial(monthlyProduct.identifier);
+        if (!cancelled) {
+          setProduct(monthlyProduct);
+          setTrialEligible(eligible);
+        }
       } catch (loadError) {
         if (!cancelled) setError(friendlyPurchaseError(loadError));
       } finally {
@@ -95,7 +102,7 @@ export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings 
     }
   };
 
-  const includesTrial = hasOneMonthFreeTrial(product);
+  const includesTrial = trialEligible && hasOneMonthFreeTrial(product);
   const price = product?.priceString;
 
   return (
@@ -150,7 +157,7 @@ export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings 
         <button
           type="button"
           onClick={() => void purchase()}
-          disabled={!product || loading || busyAction !== null}
+          disabled={!product || !price || loading || busyAction !== null}
           className="mt-6 flex min-h-12 w-full items-center justify-center rounded-xl bg-emerald-700 px-4 font-bold text-white shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
           {busyAction === 'purchase' && <Loader2 className="mr-2 animate-spin" size={18} />}
@@ -168,8 +175,8 @@ export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings 
         </button>
 
         <p className="mt-4 text-center text-[11px] leading-5 text-slate-500">
-          {includesTrial ? 'Free trial is available to eligible new subscribers. ' : ''}
-          Payment is charged to your Apple Account. Subscription automatically renews monthly unless canceled at least 24 hours before the current period ends. Manage or cancel in your Apple Account settings.
+          {includesTrial ? `No charge today if Apple confirms your free month. Then ${price}/month unless canceled before the trial ends. ` : 'The App Store confirms your final price and any available offer before you subscribe. '}
+          Your subscription automatically renews monthly unless canceled at least 24 hours before the current period ends. Manage or cancel in your Apple Account settings.
         </p>
         <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px] font-medium text-slate-500">
           <a href={APPLE_STANDARD_EULA_URL} target="_blank" rel="noreferrer" className="underline">Terms of Use</a>
@@ -186,3 +193,4 @@ export function SubscriptionView({ profile, onSubscribed, onOpenAccountSettings 
     </main>
   );
 }
+
