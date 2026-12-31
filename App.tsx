@@ -177,11 +177,9 @@ export default function App() {
   const getStoredProfileForSessionUser = (sessionUser: { id?: string; email?: string | null }) => {
     const db = StorageService.getDB();
     const sessionUserId = String(sessionUser?.id || '').trim();
-    const sessionEmail = String(sessionUser?.email || '').trim().toLowerCase();
     return db.users.find((user) => {
       const userId = String(user.id || '').trim();
-      const userEmail = String(user.email || '').trim().toLowerCase();
-      return (sessionUserId && userId === sessionUserId) || (sessionEmail && userEmail === sessionEmail);
+      return Boolean(sessionUserId && userId === sessionUserId);
     }) || null;
   };
 
@@ -295,7 +293,7 @@ export default function App() {
           const sessionUser = data.session.user;
           const activeLocalProfile = StorageService.getProfile();
           const storedSessionProfile = getStoredProfileForSessionUser(sessionUser);
-          const localProfile = activeLocalProfile?.id && activeLocalProfile.id !== 'guest'
+          const localProfile = activeLocalProfile?.id === sessionUser.id
             ? activeLocalProfile
             : storedSessionProfile;
           if (localProfile?.id && localProfile.id !== 'guest') {
@@ -374,7 +372,7 @@ export default function App() {
 
             const hydratedProfile: UserProfile = {
               id: sessionUser.id,
-              fullName: remoteProfile?.fullName || storedSessionProfile?.fullName || '',
+              fullName: remoteProfile?.fullName || storedSessionProfile?.fullName || String(sessionUser.user_metadata?.full_name || ''),
               email: remoteProfile?.email || storedSessionProfile?.email || sessionUser.email || '',
               phone: remoteProfile?.phone || storedSessionProfile?.phone || '',
               address: remoteProfile?.address || storedSessionProfile?.address || '',
@@ -746,3 +744,4 @@ export default function App() {
     </div>
   );
 }
+
